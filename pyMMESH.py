@@ -305,22 +305,34 @@ def write_mesh_nc(gdf, input_nc_path, output_nc_path, mode="drainage",
             }
             db = xr.Dataset(coords=coords)
             dims_out = dims
-
-        # Add CRS
+        # ----------------------------------------------------------
+        # Coordinate Reference System (CRS)
+        # ----------------------------------------------------------
         crs_name = "crs"
-        if "rotated_pole" in xdb.variables:
-            attrs = dict(xdb["rotated_pole"].attrs)
-        else:
-            if grid_type == "regular":
-                attrs = {
-                    "grid_mapping_name": "latitude_longitude",
-                    "earth_radius": 6371220.0,
-                }
+
+        if grid_type == "rotated":
+            # Preserve rotated-pole definition from forcing
+            if "rotated_pole" in xdb.variables:
+                attrs = dict(xdb["rotated_pole"].attrs)
             else:
                 attrs = {
                     "grid_mapping_name": "rotated_latitude_longitude",
                     "earth_radius": 6371220.0,
                 }
+
+        elif grid_type in ("regular", "subbasin"):
+            # Geographic latitude/longitude
+            attrs = {
+                "grid_mapping_name": "latitude_longitude",
+                "earth_radius": 6371220.0,
+                "longitude_of_prime_meridian": 0.0,
+                "semi_major_axis": 6371220.0,
+                "inverse_flattening": 0.0,
+            }
+
+        else:
+            raise ValueError(f"Unsupported grid type: {grid_type}")
+
         db[crs_name] = xr.DataArray(np.int32(1), attrs=attrs)
 
     # Validate
@@ -328,12 +340,44 @@ def write_mesh_nc(gdf, input_nc_path, output_nc_path, mode="drainage",
         raise ValueError(f"Size mismatch: {len(gdf)} vs {ncells}")
 
     # Set attributes
-    db["lon"].attrs = {"standard_name": "longitude", "units": "degrees_east", "grid_mapping": crs_name}
-    db["lat"].attrs = {"standard_name": "latitude", "units": "degrees_north", "grid_mapping": crs_name}
+    db["lon"].attrs = {
+        "standard_name": "longitude",
+        "long_name": "longitude",
+        "units": "degrees_east",
+        "grid_mapping": crs_name,
+    }
+
+    db["lat"].attrs = {
+        "standard_name": "latitude",
+        "long_name": "latitude",
+        "units": "degrees_north",
+        "grid_mapping": crs_name,
+    }
+
+    if grid_type == "rotated":
+        db["rlon"].attrs = {
+            "standard_name": "grid_longitude",
+            "long_name": "rotated longitude",
+            "units": "degrees",
+        }
+        db["rlat"].attrs = {
+            "standard_name": "grid_latitude",
+            "long_name": "rotated latitude",
+            "units": "degrees",
+        }
+
     if "rlon" in db.coords:
-        db["rlon"].attrs = {"standard_name": "grid_longitude", "units": "degrees"}
+        db["rlon"].attrs = {
+            "standard_name": "grid_longitude",
+            "long_name": "rotated longitude",
+            "units": "degrees",
+        }
     if "rlat" in db.coords:
-        db["rlat"].attrs = {"standard_name": "grid_latitude", "units": "degrees"}
+        db["rlat"].attrs = {
+            "standard_name": "grid_latitude",
+            "long_name": "rotated latitude",
+            "units": "degrees",
+        }
 
     variable_attributes = {
         "Rank": ("Element ID", "1"), "Next": ("Receiving ID", "1"),
@@ -396,8 +440,10 @@ def write_mesh_nc(gdf, input_nc_path, output_nc_path, mode="drainage",
         if var in variable_attributes:
             lname, units = variable_attributes[var]
             db[var].attrs.update({
-                "standard_name": var, "long_name": lname,
-                "units": units, "grid_mapping": crs_name
+                "standard_name": var,
+                "long_name": lname,
+                "units": units,
+                "grid_mapping": crs_name,
             })
 
     # Encoding
@@ -565,7 +611,6 @@ def lat_lon_shp(lat, lon):
         crs="EPSG:4326",
     )
     return gdf
-
 
 def nc_to_easymore_polygons(
     nc_file,
