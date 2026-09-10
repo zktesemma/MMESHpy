@@ -5,11 +5,11 @@
 
 
 
-
-
-# In[2]:
-
 # import the required library
+import csv
+from datetime import datetime
+import glob
+import re
 from pyproj import CRS
 import sys
 import rioxarray
@@ -74,8 +74,9 @@ from sklearn.metrics import silhouette_score
 wbt = whitebox.WhiteboxTools()
 wbt.verbose = False
 
+## Step-0: Function to write NetCDF file.
 # ================================================================
-# MESH NetCDF Writer - Revised for Multiple Coordinate Systems: GitHub
+# MESH NetCDF Writer - Revised for Multiple Coordinate Systems
 # ================================================================
 def extract_mesh_coordinates(xdb):
     """
@@ -91,14 +92,17 @@ def extract_mesh_coordinates(xdb):
             lon_name = "longitude"
         else:
             raise KeyError("Longitude coordinate not found.")
+
         if "lat" in xdb.coords:
             lat_name = "lat"
         elif "latitude" in xdb.coords:
             lat_name = "latitude"
         else:
             raise KeyError("Latitude coordinate not found.")
+
         nlat = xdb.sizes["rlat"]
         nlon = xdb.sizes["rlon"]
+
         lon = np.asarray(xdb[lon_name]).astype(np.float32)
         lat = np.asarray(xdb[lat_name]).astype(np.float32)
 
@@ -114,12 +118,22 @@ def extract_mesh_coordinates(xdb):
             raise ValueError(
                 "Latitude and longitude grids have different shapes."
             )
+
+        if lon_2d.shape != (nlat, nlon):
+            raise ValueError(
+                f"Coordinate shape {lon_2d.shape} does not match "
+                f"rotated grid shape {(nlat, nlon)}."
+            )
+
         rlon = np.asarray(xdb["rlon"]).astype(np.float32)
         rlat = np.asarray(xdb["rlat"]).astype(np.float32)
+
         if rlon.ndim > 1:
             rlon = rlon[0, :] if rlon.shape[0] > 1 else rlon[:, 0]
+
         if rlat.ndim > 1:
             rlat = rlat[:, 0] if rlat.shape[1] > 1 else rlat[0, :]
+
         return {
             "grid_type": "rotated",
             "dims": ("rlat", "rlon"),
@@ -128,30 +142,40 @@ def extract_mesh_coordinates(xdb):
             "lat": lat_2d,
             "rlon": rlon,
             "rlat": rlat,
-            "is_1d": is_1d_coords
+            "is_1d": is_1d_coords,
         }
 
     # REGULAR LAT/LON GRID
-    elif (("lat" in xdb.dims or "latitude" in xdb.dims) and
-          ("lon" in xdb.dims or "longitude" in xdb.dims)):
+    elif (
+        ("lat" in xdb.dims or "latitude" in xdb.dims)
+        and
+        ("lon" in xdb.dims or "longitude" in xdb.dims)
+    ):
         if "lat" in xdb.coords:
             lat_name = "lat"
         elif "latitude" in xdb.coords:
             lat_name = "latitude"
         else:
             raise KeyError("Latitude coordinate not found.")
+
         if "lon" in xdb.coords:
             lon_name = "lon"
         elif "longitude" in xdb.coords:
             lon_name = "longitude"
         else:
             raise KeyError("Longitude coordinate not found.")
+
         lat = np.asarray(xdb[lat_name]).astype(np.float32)
         lon = np.asarray(xdb[lon_name]).astype(np.float32)
+
         nlat, nlon = len(lat), len(lon)
+
         lon_2d, lat_2d = np.meshgrid(lon, lat)
+
         if lon_2d.shape != lat_2d.shape:
-            raise ValueError("Latitude and longitude grids have different shapes.")
+            raise ValueError(
+                "Latitude and longitude grids have different shapes."
+            )
 
         return {
             "grid_type": "regular",
@@ -161,11 +185,12 @@ def extract_mesh_coordinates(xdb):
             "lat": lat_2d,
             "lon_1d": lon,
             "lat_1d": lat,
-            "is_1d": True
+            "is_1d": True,
         }
 
     # 1D SUBBASIN/POINT COORDINATES
     elif "subbasin" in xdb.dims:
+
         # Find longitude
         if "Longitude" in xdb.coords:
             lon_name = "Longitude"
@@ -173,7 +198,6 @@ def extract_mesh_coordinates(xdb):
             lon_name = "lon"
         elif "longitude" in xdb.variables:
             lon_name = "longitude"
-
         elif "Longitude" in xdb.variables:
             lon_name = "Longitude"
         else:
@@ -181,6 +205,7 @@ def extract_mesh_coordinates(xdb):
                 "Longitude coordinate not found. "
                 f"Available variables: {list(xdb.variables)}"
             )
+
         # Find latitude
         if "Latitude" in xdb.coords:
             lat_name = "Latitude"
@@ -195,6 +220,7 @@ def extract_mesh_coordinates(xdb):
                 "Latitude coordinate not found. "
                 f"Available variables: {list(xdb.variables)}"
             )
+
         lon = np.asarray(
             xdb[lon_name]
         ).astype(np.float32).ravel()
@@ -202,55 +228,161 @@ def extract_mesh_coordinates(xdb):
         lat = np.asarray(
             xdb[lat_name]
         ).astype(np.float32).ravel()
+
+        if len(lon) != len(lat):
+            raise ValueError(
+                f"Longitude/latitude size mismatch: "
+                f"{len(lon)} vs {len(lat)}"
+            )
+
+        if len(lon) != xdb.sizes["subbasin"]:
+            raise ValueError(
+                f"Coordinate size mismatch: {len(lon)} vs "
+                f"{xdb.sizes['subbasin']} subbasins"
+            )
+
         return {
             "grid_type": "subbasin",
             "dims": ("subbasin",),
             "shape": (len(lon),),
             "lon": lon,
             "lat": lat,
-            "is_1d": True
+            "is_1d": True,
         }
+
     else:
         raise ValueError("Unsupported forcing layout")
 
+
 def convert_to_list(value):
-    """Convert tuple/string arrays to list."""
-    if isinstance(value, tuple):
-        return list(value)
+    """Convert scalar/list/tuple/array/string representations to a list."""
+
+    if value is None:
+        return []
+
+    if isinstance(value, (list, tuple, np.ndarray, pd.Series)):
+        return np.asarray(value).tolist()
+
     if isinstance(value, str):
         try:
-            return list(ast.literal_eval(value))
+            parsed = ast.literal_eval(value)
+
+            if isinstance(parsed, (list, tuple, np.ndarray)):
+                return list(parsed)
+
+            return [parsed]
+
         except (ValueError, SyntaxError):
             return []
-    if isinstance(value, list):
-        return value
-    return [value] if value is not None else []
+
+    return [value]
 
 
 def reshape_grid(values, shape, dtype="float32"):
     """Reshape 1D array to grid shape."""
+
     arr = np.asarray(values)
+
     if np.issubdtype(np.dtype(dtype), np.integer):
-        arr = np.where(pd.isna(arr), 0, arr).astype(dtype)
+        arr = np.where(
+            pd.isna(arr),
+            0,
+            arr
+        ).astype(dtype)
+
     else:
         arr = np.nan_to_num(
-        arr.astype(dtype),
-        nan=np.asarray(-9999, dtype=dtype)
+            arr.astype(dtype),
+            nan=np.asarray(-9999, dtype=dtype)
         )
+
     if arr.size != np.prod(shape):
-        raise ValueError(f"Size mismatch: {arr.size} vs {np.prod(shape)}")
+        raise ValueError(
+            f"Size mismatch: {arr.size} vs {np.prod(shape)}"
+        )
+
     return arr.reshape(shape)
 
 
-def reshape_layers(values, shape):
-    """Reshape multi-layer variables."""
+def reshape_layers(values, shape, layers_last=False):
+    """
+    Reshape multi-layer variables.
+
+    Parameters
+    ----------
+    values : iterable
+        One layer-list per grid cell.
+
+    shape : tuple
+        Grid shape.
+
+    layers_last : bool
+        False -> (layers, grid)
+        True  -> (grid, layers)
+
+        Examples
+        --------
+        2D grid:
+            False -> (layers, nlat, nlon)
+            True  -> (nlat, nlon, layers)
+
+        Subbasin:
+            False -> (layers, subbasin)
+            True  -> (subbasin, layers)
+    """
+
     values = [convert_to_list(v) for v in values]
-    nlayers = max(1, max((len(v) for v in values), default=0))
-    arr = np.full((len(values), nlayers), -9999.0, dtype=np.float32)
+
+    nlayers = max(
+        1,
+        max(
+            (len(v) for v in values),
+            default=0
+        )
+    )
+
+    arr = np.full(
+        (len(values), nlayers),
+        -9999.0,
+        dtype=np.float32,
+    )
+
     for i, v in enumerate(values):
-        vals = np.asarray(pd.to_numeric(v, errors="coerce"), dtype=np.float32)        
-        arr[i,:len(vals)] = vals
-    return arr.T.reshape((nlayers,) + shape), nlayers
+
+        vals = np.asarray(
+            pd.to_numeric(v, errors="coerce"),
+            dtype=np.float32,
+        )
+
+        vals = np.nan_to_num(
+            vals,
+            nan=-9999.0
+        )
+
+        if len(vals) > nlayers:
+            raise ValueError(
+                f"Cell {i} contains {len(vals)} layers, "
+                f"but maximum layer count is {nlayers}."
+            )
+
+        arr[i, :len(vals)] = vals
+
+    # ----------------------------------------------------------
+    # Layers last
+    # ----------------------------------------------------------
+    if layers_last:
+        return (
+            arr.reshape(shape + (nlayers,)),
+            nlayers,
+        )
+
+    # ----------------------------------------------------------
+    # Layers first
+    # ----------------------------------------------------------
+    return (
+        arr.T.reshape((nlayers,) + shape),
+        nlayers,
+    )
 
 def write_mesh_nc(
     gdf,
@@ -263,28 +395,57 @@ def write_mesh_nc(
     validate_grid=True,
     sort_by=None,
     ascending=True,
+    layers_last=False,
 ):
     """
     Write MESH drainage database or parameter NetCDF.
-    Supports: regular, rotated, and 1D subbasin grids.
+
+    Supports:
+        - regular latitude/longitude grids
+        - rotated latitude/longitude grids
+        - 1D subbasin grids
+
+    Parameters
+    ----------
+    layers_last : bool, default=False
+        Controls the position of the layer dimension.
+
+        False:
+            2D grid      -> (layer, lat, lon)
+            subbasin    -> (layer, subbasin)
+
+        True:
+            2D grid      -> (lat, lon, layer)
+            subbasin    -> (subbasin, layer)
 
     sort_by : str or list, optional
         Column(s) used to sort the dataframe before writing.
-        Example:
+
+        Examples:
             sort_by="Rank"
             sort_by=["Rank", "GRU"]
 
     ascending : bool or list
         Sorting direction.
     """
+
     if mode not in ["drainage", "parameter"]:
-        raise ValueError("mode must be 'drainage' or 'parameter'")
+        raise ValueError(
+            "mode must be 'drainage' or 'parameter'"
+        )
+
+    if not isinstance(layers_last, (bool, np.bool_)):
+        raise TypeError(
+            "layers_last must be True or False."
+        )
 
     gdf = gdf.copy()
+
     # ----------------------------------------------------------
     # Sort dataframe before creating subbasin ordering
     # ----------------------------------------------------------
     if sort_by is not None:
+
         if isinstance(sort_by, str):
             sort_by = [sort_by]
 
@@ -292,10 +453,12 @@ def write_mesh_nc(
             c for c in sort_by
             if c not in gdf.columns
         ]
+
         if missing:
             raise ValueError(
                 f"Sorting columns not found: {missing}"
             )
+
         gdf = (
             gdf
             .sort_values(
@@ -304,9 +467,11 @@ def write_mesh_nc(
             )
             .reset_index(drop=True)
         )
+
         print(
             f"Sorted dataframe by {sort_by}"
         )
+
     # ----------------------------------------------------------
     # Validate Rank ordering
     # ----------------------------------------------------------
@@ -315,14 +480,17 @@ def write_mesh_nc(
         and "Rank" in gdf.columns
         and "Rank" in sort_by
     ):
-        # Check increasing order
+
+        # Rank must be increasing
         if not gdf["Rank"].is_monotonic_increasing:
             raise ValueError(
                 "Rank sorting failed. "
                 "Rank is not increasing."
             )
+
         # Check duplicate Rank values
         if gdf["Rank"].duplicated().any():
+
             duplicates = (
                 gdf.loc[
                     gdf["Rank"].duplicated(),
@@ -330,14 +498,17 @@ def write_mesh_nc(
                 ]
                 .tolist()
             )
+
             raise ValueError(
                 f"Duplicate Rank values found: {duplicates}"
             )
+
         # Check Rank sequence
         expected_rank = np.arange(
             1,
             len(gdf) + 1
         )
+
         if not np.array_equal(
             gdf["Rank"].values,
             expected_rank
@@ -346,25 +517,61 @@ def write_mesh_nc(
                 "WARNING: Rank is sorted but "
                 "contains gaps or does not start at 1."
             )
-            
-    # Auto-detect columns
+
+    # ----------------------------------------------------------
+    # Optional column detection
+    # ----------------------------------------------------------
     if lon_col is None:
         for c in ["lon", "longitude", "lon_s"]:
             if c in gdf.columns:
                 lon_col = c
                 break
-    
-    if "skyviewfac" in gdf.columns:
-        gdf.rename(columns={"skyviewfac": "skyviewfactor"}, inplace=True)
 
+    if lat_col is None:
+        for c in ["lat", "latitude", "lat_s"]:
+            if c in gdf.columns:
+                lat_col = c
+                break
+
+    # ----------------------------------------------------------
+    # Normalize skyviewfactor column
+    # ----------------------------------------------------------
+    if "skyviewfac" in gdf.columns:
+        gdf.rename(
+            columns={
+                "skyviewfac": "skyviewfactor"
+            },
+            inplace=True
+        )
+
+    # ==========================================================
+    # READ INPUT GRID
+    # ==========================================================
     with xr.open_dataset(input_nc_path) as xdb:
+
         grid = extract_mesh_coordinates(xdb)
-        dims, shape, grid_type = grid["dims"], grid["shape"], grid["grid_type"]
-        ncells = shape[0] if grid_type == "subbasin" else np.prod(shape)
-        print(f"Grid: {grid_type} | Shape: {shape} | Cells: {ncells}")
-        
+
+        dims = grid["dims"]
+        shape = grid["shape"]
+        grid_type = grid["grid_type"]
+
+        ncells = (
+            shape[0]
+            if grid_type == "subbasin"
+            else np.prod(shape)
+        )
+
+        print(
+            f"Grid: {grid_type} | "
+            f"Shape: {shape} | "
+            f"Cells: {ncells}"
+        )
+
+        # ------------------------------------------------------
         # Create Dataset
+        # ------------------------------------------------------
         if grid_type == "subbasin":
+
             db = xr.Dataset(
                 coords={
                     "subbasin": (
@@ -385,57 +592,124 @@ def write_mesh_nc(
                     )
                 }
             )
-            dims_out = ("subbasin",)            
+
+            dims_out = ("subbasin",)
+
         elif grid_type == "regular":
-            coords = {"lon": (dims, grid["lon"]), "lat": (dims, grid["lat"])}
-            if "lon_1d" in grid:
-                coords["lon_1d"] = ((dims[1],), grid["lon_1d"])
-            if "lat_1d" in grid:
-                coords["lat_1d"] = ((dims[0],), grid["lat_1d"])
-            db = xr.Dataset(coords=coords)
-            dims_out = dims
-        else:  # rotated
+
             coords = {
-                "lon": (dims, grid["lon"]), "lat": (dims, grid["lat"]),
-                "rlon": (("rlon",), grid["rlon"]), "rlat": (("rlat",), grid["rlat"])
+                "lon": (
+                    dims,
+                    grid["lon"]
+                ),
+                "lat": (
+                    dims,
+                    grid["lat"]
+                )
             }
+
+            if "lon_1d" in grid:
+                coords["lon_1d"] = (
+                    (dims[1],),
+                    grid["lon_1d"]
+                )
+
+            if "lat_1d" in grid:
+                coords["lat_1d"] = (
+                    (dims[0],),
+                    grid["lat_1d"]
+                )
+
             db = xr.Dataset(coords=coords)
+
             dims_out = dims
-        # ----------------------------------------------------------
+
+        else:  # rotated
+
+            coords = {
+                "lon": (
+                    dims,
+                    grid["lon"]
+                ),
+                "lat": (
+                    dims,
+                    grid["lat"]
+                ),
+                "rlon": (
+                    ("rlon",),
+                    grid["rlon"]
+                ),
+                "rlat": (
+                    ("rlat",),
+                    grid["rlat"]
+                )
+            }
+
+            db = xr.Dataset(coords=coords)
+
+            dims_out = dims
+
+        # ------------------------------------------------------
         # Coordinate Reference System (CRS)
-        # ----------------------------------------------------------
+        # ------------------------------------------------------
         crs_name = "crs"
 
         if grid_type == "rotated":
-            # Preserve rotated-pole definition from forcing
+
             if "rotated_pole" in xdb.variables:
-                attrs = dict(xdb["rotated_pole"].attrs)
+
+                attrs = dict(
+                    xdb["rotated_pole"].attrs
+                )
+
             else:
+
                 attrs = {
-                    "grid_mapping_name": "rotated_latitude_longitude",
-                    "earth_radius": 6371220.0,
+                    "grid_mapping_name":
+                        "rotated_latitude_longitude",
+                    "earth_radius":
+                        6371220.0,
                 }
 
-        elif grid_type in ("regular", "subbasin"):
-            # Geographic latitude/longitude
+        elif grid_type in (
+            "regular",
+            "subbasin"
+        ):
+
             attrs = {
-                "grid_mapping_name": "latitude_longitude",
-                "earth_radius": 6371220.0,
-                "longitude_of_prime_meridian": 0.0,
-                "semi_major_axis": 6371220.0,
-                "inverse_flattening": 0.0,
+                "grid_mapping_name":
+                    "latitude_longitude",
+                "earth_radius":
+                    6371220.0,
+                "longitude_of_prime_meridian":
+                    0.0,
+                "semi_major_axis":
+                    6371220.0,
+                "inverse_flattening":
+                    0.0,
             }
 
         else:
-            raise ValueError(f"Unsupported grid type: {grid_type}")
+            raise ValueError(
+                f"Unsupported grid type: {grid_type}"
+            )
 
-        db[crs_name] = xr.DataArray(np.int32(1), attrs=attrs)
+        db[crs_name] = xr.DataArray(
+            np.int32(1),
+            attrs=attrs
+        )
 
-    # Validate
-    if validate_grid and len(gdf) != ncells:
-        raise ValueError(f"Size mismatch: {len(gdf)} vs {ncells}")
-
-    # Set attributes
+    # ==========================================================
+    # VALIDATE GRID SIZE
+    # ==========================================================
+    if len(gdf) != ncells:
+        raise ValueError(
+            f"Size mismatch: {len(gdf)} vs {ncells}"
+        )
+        
+    # ==========================================================
+    # COORDINATE ATTRIBUTES
+    # ==========================================================
     db["lon"].attrs = {
         "standard_name": "longitude",
         "long_name": "longitude",
@@ -450,109 +724,417 @@ def write_mesh_nc(
         "grid_mapping": crs_name,
     }
 
-    if grid_type == "rotated":
-        db["rlon"].attrs = {
-            "standard_name": "grid_longitude",
-            "long_name": "rotated longitude",
-            "units": "degrees",
-        }
-        db["rlat"].attrs = {
-            "standard_name": "grid_latitude",
-            "long_name": "rotated latitude",
-            "units": "degrees",
-        }
-
     if "rlon" in db.coords:
+
         db["rlon"].attrs = {
             "standard_name": "grid_longitude",
             "long_name": "rotated longitude",
             "units": "degrees",
         }
+
     if "rlat" in db.coords:
+
         db["rlat"].attrs = {
             "standard_name": "grid_latitude",
             "long_name": "rotated latitude",
             "units": "degrees",
         }
 
+    # ==========================================================
+    # VARIABLE ATTRIBUTES
+    # ==========================================================
     variable_attributes = {
-        "Rank": ("Element ID", "1"), "Next": ("Receiving ID", "1"),
-        "DA": ("Drainage Area", "km**2"), "Bankfull": ("Bankfull Capacity", "m**2"),
-        "ChnlSlope": ("Channel Slope", "m m**-1"), "Elev": ("Mean elevation", "m"),
-        "ChnlLength": ("Channel Length", "m"), "IAK": ("River class", "1"),
-        "Chnl": ("Channel Density", "1"), "Reach": ("Reservoir ID", "1"),
+
+        # MESH drainage database
+        "Rank": ("Element ID", "1"),
+        "Next": ("Receiving ID", "1"),
+        "DA": ("Drainage Area", "km**2"),
+        "Bankfull": ("Bankfull Capacity", "m**2"),
+        "ChnlSlope": ("Channel Slope", "m m**-1"),
         "Elev": ("River Invert Elevation", "m"),
-        "IntSlope": ("Internal Slope", "m m**-1"), "GridArea": ("Surface Area", "m**2"),
-        "GRU": ("GRU Fraction", "1"), 
-        "xslp": ("Average Slope","m m-1"), 
-        "dd": ("Average Drainage Density","m m-2"),
+        "ChnlLength": ("Channel Length", "m"),
+        "IAK": ("River class", "1"),
+        "IntSlope": ("Internal Slope", "m m**-1"),
+        "Chnl": ("Channel Density", "1"),
+        "Reach": ("Reservoir ID", "1"),
+        "GridArea": ("Surface Area", "m**2"),
+        "GRU": ("GRU Fraction", "1"),
+
+        # MESH parameters
+        "xslp": ("Average Slope", "m m-1"),
+        "dd": ("Average Drainage Density", "m m-2"),
         "sdep": ("Depth to Bedrock", "m"),
-        "immesh": ("Mountain MESH flag","integer"),
-        "iwf": ("WatROF-PDMROF flag","integer"),        
-        "clay": ("Clay Content", "%"), "sand": ("Sand Content", "%"), "orgm": ("Organic Matter Content", "%"),
-        "elevation": ("GRU elevation", "m"), "slope": ("GRU slope", "degree"),
-        "aspect": ("GRU aspect", "degree"), "delta": ("GRU elevation difference", "m"),
-        "curvature": ("GRU curvature", "-"), "skyviewfactor": ("GRU skyviewfactor", "-"),
+        "immesh": ("Mountain MESH flag", "integer"),
+        "iwf": ("WatROF-PDMROF flag", "integer"),
+
+        "clay": ("Clay Content", "%"),
+        "sand": ("Sand Content", "%"),
+        "orgm": ("Organic Matter Content", "%"),
+
+        "elevation": ("GRU elevation", "m"),
+        "slope": ("GRU slope", "degree"),
+        "aspect": ("GRU aspect", "degree"),
+        "delta": ("GRU elevation difference", "m"),
+        "curvature": ("GRU curvature", "-"),
+        "skyviewfactor": ("GRU skyviewfactor", "-"),
+
         # CLASS snow parameters
-        "zsnl": ("Minimum snow depth for 100% ground cover", "m"), "zpls": ("Maximum liquid water depth on snow-covered ground", "m"),
-        "zplg": ("Maximum liquid water depth on snow-free ground", "m"),
+        "zsnl": (
+            "Minimum snow depth for 100% ground cover",
+            "m"
+        ),
+        "zpls": (
+            "Maximum liquid water depth on snow-covered ground",
+            "m"
+        ),
+        "zplg": (
+            "Maximum liquid water depth on snow-free ground",
+            "m"
+        ),
+
         # Baseflow routing parameters
-        "pwr": ("Exponent on the lower zone storage", "-"), "flz": ("Lower zone function", "-"), "flz": ("LZS", "-"),
+        "pwr": (
+            "Exponent on the lower zone storage",
+            "-"
+        ),
+        "flz": (
+            "Lower zone function",
+            "-"
+        ),
+
         # Channel routing parameters
-        "r2n": ("Channel Manning's n", "-"), "r1n": ("Overbank Manning's n", "-"), "r1n": ("Overbank Manning", "-"),
-        "mndr": ("Meander factor", "-"), "widep": ("Channel width to depth ratio", "-"),
-        "aa2": ("Bankfull/drainage area relationship intercept", "-"), "aa3": ("Bankfull/drainage area relationship coefficient", "-"),
-        "aa4": ("Bankfull/drainage area relationship exponent", "-"),
-        # PBSM parameters
-        "fetch": ("Distance of unobstructed wind flow", "m"), "ht": ("Vegetation height", "-"), "n_s": ("Vegetation number density", "count m-2"), 
-        "a_s": ("Vegetation diameter", "m**2"), "distrib": ("Snow distribution factor", "-"),
+        "r2n": (
+            "Channel Manning's n",
+            "-"
+        ),
+        "r1n": (
+            "Overbank Manning's n",
+            "-"
+        ),
+        "mndr": (
+            "Meander factor",
+            "-"
+        ),
+        "widep": (
+            "Channel width to depth ratio",
+            "-"
+        ),
+        "aa2": (
+            "Bankfull/drainage area relationship intercept",
+            "-"
+        ),
+        "aa3": (
+            "Bankfull/drainage area relationship coefficient",
+            "-"
+        ),
+        "aa4": (
+            "Bankfull/drainage area relationship exponent",
+            "-"
+        ),
+
         # IWF 2 and 3 – PDMROF/LATFLOW
-        "fetch": ("Distance of unobstructed wind flow", "m"), "ht": ("Vegetation height", "m"), "n_s": ("Vegetation number density", "count m-2"), 
-        "a_s": ("Vegetation diameter", "m**2"), "distrib": ("Snow distribution factor", "-"),
+        "CMAX": (
+            "Maximum storage capacity",
+            "m"
+        ),
+        "CMIN": (
+            "Minimum storage capacity",
+            "m"
+        ),
+        "B": (
+            "Shape factor",
+            "-"
+        ),
+        "K1": (
+            "Time constant for the first linear reservoir",
+            "hr"
+        ),
+        "K2": (
+            "Time constant for the second linear reservoir",
+            "hr"
+        ),
+
+        # PBSM parameters
+        "fetch": (
+            "Distance of unobstructed wind flow",
+            "m"
+        ),
+        "ht": (
+            "Vegetation height",
+            "-"
+        ),
+        "n_s": (
+            "Vegetation number density",
+            "count m-2"
+        ),
+        "a_s": (
+            "Vegetation diameter",
+            "m**2"
+        ),
+        "distrib": (
+            "Snow distribution factor",
+            "-"
+        ),
+
         # Irrigation module
-        "irflg": ("Irrigation", "integer"), "irt1": ("Start hour in day for irrigation", "hour"), "irt2": ("Stop hour in day for irrigation", "hour"), 
-        "irijday1": ("ulian day annual start of irrigation", "m**2"), "irijday2": ("Julian day annual end of irrigation", "-"), 
-        "irignd": ("Number of soil layers in irrigated GRUs", "m**2"), "irthlmin": ("Field capacity fraction for irrigation demand", "-"), 
+        "irflg": (
+            "Irrigation",
+            "integer"
+        ),
+        "irt1": (
+            "Start hour in day for irrigation",
+            "hour"
+        ),
+        "irt2": (
+            "Stop hour in day for irrigation",
+            "hour"
+        ),
+        "irijday1": (
+            "Julian day annual start of irrigation",
+            "day"
+        ),
+        "irijday2": (
+            "Julian day annual end of irrigation",
+            "day"
+        ),
+        "irignd": (
+            "Number of soil layers in irrigated GRUs",
+            "1"
+        ),
+        "irthlmin": (
+            "Field capacity fraction for irrigation demand",
+            "-"
+        ),
     }
 
-    # Process mode
+    # ==========================================================
+    # PROCESS MODE
+    # ==========================================================
     if mode == "drainage":
+
         if gru_column not in gdf.columns:
-            raise ValueError(f"{gru_column} not found")
-        gdf[gru_column] = gdf[gru_column].apply(convert_to_list)
-        gru_array, dim_ngru = reshape_layers(gdf[gru_column], shape)
-        db["GRU"] = (("NGRU",) + dims_out, gru_array)
-        for var in ["Rank", "Next", "IAK", "Chnl", "Reach"]:
-            if var in gdf.columns:
-                db[var] = (dims_out, reshape_grid(gdf[var], shape, "int32"))
-        for var in ["DA", "Bankfull", "ChnlSlope", "Elev", "ChnlLength", "IntSlope", "GridArea"]:
-            if var in gdf.columns:
-                arr = reshape_grid(gdf[var], shape)
-                db[var] = (dims_out, arr)
+            raise ValueError(
+                f"{gru_column} not found"
+            )
 
+        gdf[gru_column] = gdf[gru_column].apply(
+            convert_to_list
+        )
+
+        gru_array, dim_ngru = reshape_layers(
+            gdf[gru_column],
+            shape,
+            layers_last=layers_last,
+        )
+
+        # ------------------------------------------------------
+        # GRU dimensions follow layers_last
+        # ------------------------------------------------------
+        if layers_last:
+            layer_dims = dims_out + ("NGRU",)
+        else:
+            layer_dims = ("NGRU",) + dims_out
+
+        db["GRU"] = (
+            layer_dims,
+            gru_array
+        )
+
+        # ------------------------------------------------------
+        # Integer drainage variables
+        # ------------------------------------------------------
+        for var in [
+            "Rank",
+            "Next",
+            "IAK",
+            "Chnl",
+            "Reach"
+        ]:
+
+            if var in gdf.columns:
+
+                db[var] = (
+                    dims_out,
+                    reshape_grid(
+                        gdf[var],
+                        shape,
+                        "int32"
+                    )
+                )
+
+        # ------------------------------------------------------
+        # Float drainage variables
+        # ------------------------------------------------------
+        for var in [
+            "DA",
+            "Bankfull",
+            "ChnlSlope",
+            "Elev",
+            "ChnlLength",
+            "IntSlope",
+            "GridArea"
+        ]:
+
+            if var in gdf.columns:
+
+                arr = reshape_grid(
+                    gdf[var],
+                    shape
+                )
+
+                db[var] = (
+                    dims_out,
+                    arr
+                )
+
+    # ==========================================================
+    # PARAMETER MODE
+    # ==========================================================
     elif mode == "parameter":
-        float_vars = ["sdep", "xslp", "dd", "zsnl", "zpls", "zplg", "pwr", "flz", "r2n", "r1n", "mndr", "widep", 
-                      "aa2", "aa3", "aa4", "fetch", "ht", "n_s", "a_s", "distrib", "irt1", "irt2", "irijday1", "irijday2", "irthlmin"]
-        int_vars   = ["iwf", "immesh", "irflg", "irignd"]
-        for var in float_vars:
-            if var in gdf.columns:
-                db[var] = (dims_out, reshape_grid(gdf[var], shape, "float32"))
-        for var in int_vars:
-            if var in gdf.columns:
-                db[var] = (dims_out, reshape_grid(gdf[var], shape, "int32"))
-        for var in ["clay", "sand", "orgm"]:
-            if var in gdf.columns:
-                arr, nsol = reshape_layers(gdf[var], shape)
-                db[var] = (("nsol",) + dims_out, arr)
-        for var in ["elevation", "slope", "aspect", "delta", "curvature", "skyviewfactor"]:
-            if var in gdf.columns:
-                arr, ngru = reshape_layers(gdf[var], shape)
-                db[var] = (("ngru",) + dims_out, arr)
 
-    # Apply attributes
+        float_vars = [
+            "sdep",
+            "xslp",
+            "dd",
+            "zsnl",
+            "zpls",
+            "zplg",
+            "pwr",
+            "flz",
+            "r2n",
+            "r1n",
+            "mndr",
+            "widep",
+            "aa2",
+            "aa3",
+            "aa4",
+            "fetch",
+            "ht",
+            "n_s",
+            "a_s",
+            "distrib",
+            "irt1",
+            "irt2",
+            "irijday1",
+            "irijday2",
+            "irthlmin",
+        ]
+
+        int_vars = [
+            "iwf",
+            "immesh",
+            "irflg",
+            "irignd",
+        ]
+
+        # ------------------------------------------------------
+        # Single-layer floating-point variables
+        # ------------------------------------------------------
+        for var in float_vars:
+
+            if var in gdf.columns:
+
+                db[var] = (
+                    dims_out,
+                    reshape_grid(
+                        gdf[var],
+                        shape,
+                        "float32"
+                    )
+                )
+
+        # ------------------------------------------------------
+        # Single-layer integer variables
+        # ------------------------------------------------------
+        for var in int_vars:
+
+            if var in gdf.columns:
+
+                db[var] = (
+                    dims_out,
+                    reshape_grid(
+                        gdf[var],
+                        shape,
+                        "int32"
+                    )
+                )
+
+        # ------------------------------------------------------
+        # Soil-layer variables
+        # ------------------------------------------------------
+        for var in [
+            "clay",
+            "sand",
+            "orgm"
+        ]:
+
+            if var in gdf.columns:
+
+                arr, nsol = reshape_layers(
+                    gdf[var],
+                    shape,
+                    layers_last=layers_last,
+                )
+
+                if layers_last:
+                    layer_dims = (
+                        dims_out + ("nsol",)
+                    )
+                else:
+                    layer_dims = (
+                        ("nsol",) + dims_out
+                    )
+
+                db[var] = (
+                    layer_dims,
+                    arr
+                )
+
+        # ------------------------------------------------------
+        # GRU-layer variables
+        # ------------------------------------------------------
+        for var in [
+            "elevation",
+            "slope",
+            "aspect",
+            "delta",
+            "curvature",
+            "skyviewfactor"
+        ]:
+
+            if var in gdf.columns:
+
+                arr, ngru = reshape_layers(
+                    gdf[var],
+                    shape,
+                    layers_last=layers_last,
+                )
+
+                if layers_last:
+                    layer_dims = (
+                        dims_out + ("ngru",)
+                    )
+                else:
+                    layer_dims = (
+                        ("ngru",) + dims_out
+                    )
+
+                db[var] = (
+                    layer_dims,
+                    arr
+                )
+
+    # ==========================================================
+    # APPLY VARIABLE ATTRIBUTES
+    # ==========================================================
     for var in db.data_vars:
+
         if var in variable_attributes:
-            lname, units = variable_attributes[var]
+
+            lname, units = (
+                variable_attributes[var]
+            )
+
             db[var].attrs.update({
                 "standard_name": var,
                 "long_name": lname,
@@ -560,28 +1142,49 @@ def write_mesh_nc(
                 "grid_mapping": crs_name,
             })
 
-    # Encoding
+    # ==========================================================
+    # ENCODING
+    # ==========================================================
     encoding = {}
-    for var in db.data_vars:
-        if db[var].dtype.kind == "f":
-            encoding[var] = {"_FillValue": np.float32(-9999)}
-        elif db[var].dtype.kind in ("i","u"):
-            encoding[var] = {"_FillValue": np.int32(-9999)}
 
-    db.to_netcdf(output_nc_path, encoding=encoding)
+    for var in db.data_vars:
+
+        if db[var].dtype.kind == "f":
+
+            encoding[var] = {
+                "_FillValue": np.float32(-9999)
+            }
+
+        elif db[var].dtype.kind == "i":
+
+            encoding[var] = {
+                "_FillValue": np.int32(-9999)
+            }
+
+    # ==========================================================
+    # WRITE NETCDF
+    # ==========================================================
+    db.to_netcdf(
+        output_nc_path,
+        encoding=encoding
+    )
+
     db.load()
-    print(f"✓ NetCDF created: {output_nc_path}")
+
+    print(
+        f"✓ NetCDF created: {output_nc_path}"
+    )
+
     return db
 
 # Usage:
-# Regular 2D grid - Drainage
-#write_mesh_nc(gdf, "forcing_regular.nc", "drainage.nc", mode="drainage")
-# Rotated pole - Parameters
-#write_mesh_nc(gdf, "forcing_rotated.nc", "parameters.nc", mode="parameter")
-# 1D subbasin - Drainage
-#write_mesh_nc(gdf, "forcing_subbasin.nc", "subbasin_drainage.nc", mode="drainage")
-# With validation disabled
-#write_mesh_nc(gdf, "forcing.nc", "output.nc", validate_grid=False)
+# MESH_drainage_database file
+#write_mesh_nc(gdf, "forcing_regular.nc", "drainage.nc", mode="drainage", sort_by="Rank", layers_last=True)
+
+# MESH_parameters file
+#write_mesh_nc(gdf, "forcing_rotated.nc", "parameters.nc", mode="parameter", sort_by="Rank", layers_last=True)
+
+
 
 
 ## Step-1: Function to produce the shapefile of the forcing grid.
@@ -4175,6 +4778,237 @@ def compare_netcdf(
                 "table": table,
             }
     return results
+
+
+# Function to subset SoilGrid 2.0 data for domain of a given river basin
+gdal.UseExceptions()
+from pyproj import Transformer
+
+# Function to convert lat-long bounding box into homolosine_bbox in meters and vice versa
+def homolosine_to_lonlat_bbox(bbox):
+    """
+    Convert a Goode Homolosine bounding box in meters
+    to a WGS84 longitude/latitude bounding box.
+
+    Parameters
+    ----------
+    bbox : tuple
+        (xmin, ymin, xmax, ymax) in meters.
+
+    Returns
+    -------
+    tuple
+        (lonmin, latmin, lonmax, latmax) in degrees.
+    """
+
+    xmin, ymin, xmax, ymax = bbox
+
+    transformer = Transformer.from_crs(
+        "ESRI:54052",   # Goode Homolosine
+        "EPSG:4326",    # WGS84 lon/lat
+        always_xy=True
+    )
+
+    corners = [
+        transformer.transform(xmin, ymin),
+        transformer.transform(xmin, ymax),
+        transformer.transform(xmax, ymin),
+        transformer.transform(xmax, ymax),
+    ]
+
+    lons = [lon for lon, lat in corners]
+    lats = [lat for lon, lat in corners]
+
+    return (
+        min(lons),  # lonmin
+        min(lats),  # latmin
+        max(lons),  # lonmax
+        max(lats)   # latmax
+    )
+
+# Scaling function to multiply the values by a give scaling factor based on the dataset
+def scale_raster_inplace(tif_path, scale_factor=0.1):
+    """
+    Multiply raster values by scale_factor in-place.
+    Safe for very large GeoTIFFs.
+    """
+    ds = gdal.Open(tif_path, gdal.GA_Update)
+    if ds is None:
+        raise RuntimeError(f"Cannot open {tif_path}")
+    band = ds.GetRasterBand(1)
+    nodata = band.GetNoDataValue()
+    bx, by = band.GetBlockSize()
+    xsize, ysize = band.XSize, band.YSize
+    for y in range(0, ysize, by):
+        rows = min(by, ysize - y)
+        for x in range(0, xsize, bx):
+            cols = min(bx, xsize - x)
+            data = band.ReadAsArray(x, y, cols, rows).astype("float32")
+            if nodata is not None:
+                mask = data != nodata
+                data[mask] *= scale_factor
+            else:
+                data *= scale_factor
+            band.WriteArray(data, x, y)
+    band.FlushCache()
+    ds = None
+    
+# Fuction to download the soilgrid dataset
+IGH_PROJ = "+proj=igh +lat_0=0 +lon_0=0 +datum=WGS84 +units=m +no_defs"
+SOILGRIDS_BASE = "/vsicurl/https://files.isric.org/soilgrids/latest/data/"
+def download_soilgrids_roi(
+    bb_igh,
+    layers,
+    depths,
+    out_dir,
+    res=250,
+    keep_igh=False,
+    scale_factor=0.1
+):
+    os.makedirs(out_dir, exist_ok=True)
+
+    for layer in layers:
+        for depth in depths:
+            print(f"Processing {layer} {depth}...")
+            vrt_url = f"{SOILGRIDS_BASE}{layer}/{layer}_{depth}_mean.vrt"
+            out_igh = os.path.join(out_dir, f"{layer}_{depth}_igh.tif")
+            out_ll = os.path.join(out_dir, f"{layer}_{depth}_wgs84.tif")
+            # --- Step 1: Warp to IGH ---
+            gdal.Warp(
+                out_igh,
+                vrt_url,
+                outputBounds=bb_igh,
+                dstSRS=IGH_PROJ,
+                xRes=res,
+                yRes=res,
+                format="GTiff",
+                multithread=True,
+                warpOptions=["NUM_THREADS=ALL_CPUS"],
+                creationOptions=[
+                    "TILED=YES",
+                    "COMPRESS=DEFLATE",
+                    "PREDICTOR=2",
+                    "BIGTIFF=YES"
+                ]
+            )
+            # --- Step 2: Warp to WGS84 ---
+            gdal.Warp(
+                out_ll,
+                out_igh,
+                dstSRS="EPSG:4326",
+                format="GTiff",
+                multithread=True,
+                warpOptions=["NUM_THREADS=ALL_CPUS"],
+                creationOptions=[
+                    "TILED=YES",
+                    "COMPRESS=DEFLATE",
+                    "PREDICTOR=2",
+                    "BIGTIFF=YES"
+                ]
+            )
+            # --- Step 3: SCALE FINAL RASTER (×0.1) ---
+            scale_raster_inplace(out_ll, scale_factor)
+            if not keep_igh:
+                os.remove(out_igh)
+            print(f"✓ Saved & scaled: {out_ll}")
+    print("All SoilGrids layers processed successfully.")
+
+
+## Function that combine many geotiff file into a single multiband geotiff
+def depth_key(path):
+    match = re.search(r'_(\d+)-(\d+)cm_', path)
+    return (int(match.group(1)), int(match.group(2)))
+def combine_geotiffs(pattern, output_path):
+    file_list = sorted(glob.glob(pattern), key=depth_key)
+    if not file_list:
+        print("❌ No matching GeoTIFF files found.")
+        return
+    # Delete existing output file if it exists (to avoid read errors)
+    if os.path.exists(output_path):
+        os.remove(output_path)
+    src_files = [rasterio.open(fp) for fp in file_list]
+    # Read all bands from all files
+    all_bands = []
+    for src in src_files:
+        for i in range(1, src.count + 1):
+            band = src.read(i)
+            all_bands.append(band)
+    # Stack all bands into a single array
+    stacked_array = np.stack(all_bands)
+    # Use metadata from the first file
+    ref = src_files[0]
+    meta = ref.meta.copy()
+    meta.update({
+        "count": stacked_array.shape[0],
+        "driver": "GTiff",
+        "compress": "DEFLATE"  # Apply LZW compression
+    })
+    # Write to output file
+    with rasterio.open(output_path, "w", **meta) as dst:
+        for i in range(stacked_array.shape[0]):
+            dst.write(stacked_array[i], i + 1)
+    print(f"✅ Combined raster saved to: {output_path}")
+
+
+## Function to calculate Soil parameters for MESH interval soil layer:
+def calculate_weights(gsde_intervals, mesh_intervals):
+    gsde_start = np.array([s for s, _ in gsde_intervals])
+    gsde_end   = np.array([e for _, e in gsde_intervals])
+    weights_all = []
+    for (m_start, m_end) in mesh_intervals:
+        overlap_start = np.maximum(m_start, gsde_start)
+        overlap_end   = np.minimum(m_end, gsde_end)
+        w = np.maximum(0, overlap_end - overlap_start)
+        total = w.sum()
+        if total == 0:
+            w[:] = 0
+        else:
+            w = w / total
+        weights_all.append(w)
+    return np.array(weights_all, dtype=np.float32)
+def save_weights_to_csv(weights_used, gsde_intervals, mesh_intervals, output_folder, project_name="soil_weights"):
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_path = os.path.join(output_folder, f"{project_name}_weights_{timestamp}.csv")
+    with open(csv_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Mesh Interval"] + [f"{s}-{e} m" for s, e in gsde_intervals])
+        for (m_start, m_end), w in zip(mesh_intervals, weights_used):
+            writer.writerow([f"{m_start}-{m_end} m"] + [float(f"{x:.6f}") for x in w])
+def apply_weights_to_geotiff(input_path, output_path, mesh_intervals, weights_used):
+    if os.path.exists(output_path):
+        os.remove(output_path)
+
+    with rasterio.open(input_path) as src:
+        meta = src.meta.copy()
+        meta.update({
+            "count": len(mesh_intervals),
+            "dtype": "float32",
+            "compress": "DEFLATE",
+            "nodata": np.nan
+        })
+        with rasterio.open(output_path, "w", **meta) as dst:
+            for ji, window in src.block_windows():
+                block = src.read(window=window).astype(np.float32)
+                B, h, w = block.shape
+                if src.nodata is not None:
+                    block = np.where(block == src.nodata, np.nan, block)
+                out_block = np.einsum("mb, bhw -> mhw", weights_used, block)
+                for band_idx in range(len(mesh_intervals)):
+                    dst.write(out_block[band_idx], band_idx + 1, window=window)
+def process_soil_folder(folder_path, gsde_intervals, mesh_intervals, soil_properties):
+    weights_used = calculate_weights(gsde_intervals, mesh_intervals)
+    save_weights_to_csv(weights_used, gsde_intervals, mesh_intervals, folder_path)
+    for prop in soil_properties:
+        matches = glob.glob(os.path.join(folder_path, f"*{prop}*.tif"))
+        if not matches:
+            continue
+        input_path = matches[0]
+        output_path = os.path.join(
+            folder_path,
+            f"{os.path.splitext(os.path.basename(input_path))[0]}_mesh_weighted.tif"
+        )
+        apply_weights_to_geotiff(input_path, output_path, mesh_intervals, weights_used)
+
 
 
 
